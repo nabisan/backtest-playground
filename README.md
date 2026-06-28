@@ -1,6 +1,6 @@
 # BTC Options Backtester (`btcbt`)
 
-A niche, plug-and-play backtester for **Deribit BTC options** (inverse + USDC-linear), with spot/perp hedging, a vectorized option-chain engine, a declarative no-code strategy spec, and a local web builder UI.
+A plug-and-play backtester for **Deribit BTC options**, with spot/perp hedging, a vectorized option-chain engine, a declarative no-code strategy spec, and a local web builder UI.
 
 - **Accuracy first** — European cash settlement to the 30-min TWAP index, inverse vs linear payoff/PnL, real fee + funding math, strict no-lookahead (orders fill on the next bar).
 - **Plug-and-play** — a strategy is one object, or a declarative `StrategySpec` built in the UI.

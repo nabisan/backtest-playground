@@ -1,0 +1,158 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8"/>
+<meta name="viewport" content="width=device-width, initial-scale=1"/>
+<title>BTC Options Strategy Builder</title>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/Chart.js/4.4.1/chart.umd.min.js"></script>
+<style>
+:root{--bg:#0f0f10;--card:#1a1a1c;--line:#2c2c2f;--txt:#ececec;--mut:#9a9a9e;--acc:#e8e8e8;--accbg:#2a2a2e}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--txt);font:14px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Helvetica,Arial,sans-serif}
+.wrap{max-width:920px;margin:0 auto;padding:24px 18px 80px}
+h1{font-size:20px;font-weight:500;margin:0}
+.bar{display:flex;gap:10px;align-items:center;margin:0 0 18px}
+.bx{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:14px 16px;margin:0 0 12px}
+.hd{font-size:13px;font-weight:500;letter-spacing:.02em;color:var(--mut);text-transform:uppercase;margin:0 0 12px}
+.lbl{font-size:11px;color:var(--mut);display:block;margin:0 0 4px}
+input,select,button{font:inherit;color:var(--txt);background:#111114;border:1px solid var(--line);border-radius:8px;padding:7px 9px}
+input:focus,select:focus{outline:none;border-color:#555}
+button{background:#19191c;cursor:pointer}
+button:hover{border-color:#555}
+.pri{background:var(--acc);color:#111;border-color:var(--acc);font-weight:500}
+.pri:hover{background:#fff}
+.seg{display:inline-flex;border:1px solid var(--line);border-radius:8px;overflow:hidden}
+.seg button{border:none;border-radius:0;background:transparent;padding:7px 13px}
+.seg button.on{background:var(--accbg)}
+.chip{border:1px solid var(--line);border-radius:8px;background:transparent;padding:6px 10px;font-size:12px;cursor:pointer}
+.chip.on{background:var(--accbg);border-color:#555}
+.row{display:flex;gap:14px;flex-wrap:wrap;align-items:end}
+.g{display:grid;gap:8px;align-items:end;margin:0 0 6px}
+.del{border:none;background:transparent;color:var(--mut);font-size:18px;cursor:pointer;padding:0 6px}
+.legc{border:1px solid var(--line);border-radius:8px;padding:10px;margin:0 0 8px}
+.add{font-size:13px;margin-top:6px}
+pre{background:#111114;border:1px solid var(--line);border-radius:8px;padding:12px;font:12px/1.5 ui-monospace,Menlo,monospace;overflow:auto;white-space:pre-wrap;margin:0}
+.cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(120px,1fr));gap:10px}
+.mc{background:#111114;border:1px solid var(--line);border-radius:10px;padding:12px}
+.mc .k{font-size:11px;color:var(--mut)}
+.mc .v{font-size:20px;font-weight:500;margin-top:3px}
+.err{color:#f0997b;font:12px/1.5 ui-monospace,monospace;white-space:pre-wrap}
+.pos{color:#5dcaa5}.neg{color:#f0997b}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <div class="bar">
+    <input id="name" value="Stability Condor" style="flex:1;font-size:16px;font-weight:500"/>
+    <button class="pri" id="run">Run backtest</button>
+  </div>
+
+  <div id="results" style="display:none" class="bx"></div>
+
+  <div class="bx">
+    <div class="hd">Session</div>
+    <div class="row">
+      <div><span class="lbl">Holding</span><div class="seg" data-seg="session.holding" data-opts="intraday,overnight"></div></div>
+      <div><span class="lbl">Direction</span><div class="seg" data-seg="session.direction" data-opts="long,short,both"></div></div>
+      <div><span class="lbl">Start</span><input data-bind="session.start" style="width:80px"/></div>
+      <div><span class="lbl">Square-off</span><input data-bind="session.squareoff" style="width:80px"/></div>
+      <div><span class="lbl">Linked exit</span><div class="seg" data-seg="session.linked_exit" data-opts="true,false"></div></div>
+    </div>
+    <div style="margin-top:12px"><span class="lbl">Trading days</span><div id="days" style="display:flex;gap:6px;flex-wrap:wrap"></div></div>
+  </div>
+
+  <div class="bx"><div class="hd">Indicators</div><div id="inds"></div><button class="add" data-add="ind">+ Add indicator</button></div>
+
+  <div class="bx">
+    <div class="hd">Entry conditions</div>
+    <div style="margin:0 0 10px"><span class="lbl">Match</span><div class="seg" data-seg="entry.match" data-opts="AND,OR"></div></div>
+    <div id="conds"></div><button class="add" data-add="cond">+ Add condition</button>
+  </div>
+
+  <div class="bx"><div class="hd">Legs</div><div id="legs"></div><button class="add" data-add="leg">+ Add leg</button></div>
+
+  <div class="bx">
+    <div class="hd">Risk management</div>
+    <div class="row">
+      <div><span class="lbl">Daily profit cap</span><input data-bind="risk.profit_cap" style="width:110px"/></div>
+      <div><span class="lbl">Daily loss limit</span><input data-bind="risk.loss_limit" style="width:110px"/></div>
+      <div><span class="lbl">Max trades / day</span><input data-bind="risk.max_trades" style="width:110px"/></div>
+    </div>
+  </div>
+
+  <div class="bx"><div class="hd">StrategySpec (sent to engine)</div><pre id="pre"></pre></div>
+</div>
+
+<script>
+const S={name:"Stability Condor",
+ session:{holding:"intraday",direction:"long",start:"09:20",squareoff:"15:15",days:["MON","TUE","WED","THU","FRI"],linked_exit:true},
+ inds:[{name:"sma_20",kind:"sma",window:20,tf:"15m"},{name:"atr_14",kind:"atr",window:14,tf:"15m"},{name:"stoch",kind:"stochastic",window:14,tf:"15m"}],
+ entry:{match:"AND",rows:[{l:"stoch.stoch",op:"ge",r:"35"},{l:"stoch.stoch",op:"le",r:"65"},{l:"stoch.stoch",op:"gt",r:"stoch.stoch_signal"},{l:"atr_14",op:"lt",r:"sma_20"}]},
+ legs:[{side:"SELL",otype:"CALL",lots:1,expiry:"this_month",method:"moneyness",value:"ATM",sl:25},
+       {side:"SELL",otype:"PUT",lots:1,expiry:"this_month",method:"moneyness",value:"ATM",sl:25},
+       {side:"BUY",otype:"CALL",lots:1,expiry:"this_month",method:"moneyness",value:"OTM+1",sl:25},
+       {side:"BUY",otype:"PUT",lots:1,expiry:"this_month",method:"moneyness",value:"OTM+1",sl:25}],
+ risk:{profit_cap:"50000",loss_limit:"8000",max_trades:"100"}};
+const DAYS=["MON","TUE","WED","THU","FRI","SAT","SUN"],KINDS=["sma","ema","rsi","atr","stochastic","macd","zscore","rank"],OPS=["gt","lt","ge","le","eq","cross_above","cross_below"];
+const $=s=>document.querySelector(s);
+const get=p=>p.split(".").reduce((o,k)=>o[k],S);
+const set=(p,v)=>{const k=p.split(".");let o=S;for(let i=0;i<k.length-1;i++)o=o[k[i]];o[k[k.length-1]]=v;};
+function payload(){S.name=$("#name").value;return{name:S.name,session:S.session,
+ indicators:S.inds.map(i=>({name:i.name,kind:i.kind,window:+i.window,timeframe:i.tf})),
+ entry:{match:S.entry.match,rows:S.entry.rows},legs:S.legs,risk:S.risk,run:{cash:100000,margin:"linear"}};}
+function pre(){$("#pre").textContent=JSON.stringify(payload(),null,2);}
+function seg(el){const o=el.dataset.opts.split(",");el.innerHTML=o.map(v=>`<button data-v="${v}">${v}</button>`).join("");const c=String(get(el.dataset.seg));[...el.children].forEach(b=>b.classList.toggle("on",b.dataset.v===c));}
+function days(){$("#days").innerHTML=DAYS.map(d=>`<button class="chip ${S.session.days.includes(d)?"on":""}" data-day="${d}">${d}</button>`).join("");}
+function inds(){$("#inds").innerHTML=S.inds.map((i,x)=>`<div class="g" style="grid-template-columns:1.3fr 1fr .8fr .8fr auto">
+ <input data-bind="inds.${x}.name" value="${i.name}"/><select data-bind="inds.${x}.kind">${KINDS.map(k=>`<option ${k===i.kind?"selected":""}>${k}</option>`).join("")}</select>
+ <input data-bind="inds.${x}.window" value="${i.window}"/><input data-bind="inds.${x}.tf" value="${i.tf}"/>
+ <button class="del" data-rm="inds:${x}">&times;</button></div>`).join("");}
+function conds(){$("#conds").innerHTML=S.entry.rows.map((r,x)=>`<div class="g" style="grid-template-columns:1.2fr .9fr 1.2fr auto">
+ <input data-bind="entry.rows.${x}.l" value="${r.l}"/><select data-bind="entry.rows.${x}.op">${OPS.map(o=>`<option ${o===r.op?"selected":""}>${o}</option>`).join("")}</select>
+ <input data-bind="entry.rows.${x}.r" value="${r.r}"/><button class="del" data-rm="entry.rows:${x}">&times;</button></div>`).join("");}
+function legs(){$("#legs").innerHTML=S.legs.map((l,x)=>`<div class="legc"><div class="g" style="grid-template-columns:.8fr .8fr .5fr 1fr 1fr .8fr auto">
+ <div><span class="lbl">Side</span><select data-bind="legs.${x}.side"><option ${l.side=="SELL"?"selected":""}>SELL</option><option ${l.side=="BUY"?"selected":""}>BUY</option></select></div>
+ <div><span class="lbl">Type</span><select data-bind="legs.${x}.otype"><option ${l.otype=="CALL"?"selected":""}>CALL</option><option ${l.otype=="PUT"?"selected":""}>PUT</option></select></div>
+ <div><span class="lbl">Lots</span><input data-bind="legs.${x}.lots" value="${l.lots}"/></div>
+ <div><span class="lbl">Expiry</span><select data-bind="legs.${x}.expiry">${["this_week","next_week","this_month","next_month"].map(e=>`<option ${e===l.expiry?"selected":""}>${e}</option>`).join("")}</select></div>
+ <div><span class="lbl">Strike</span><select data-bind="legs.${x}.method">${["moneyness","delta","premium"].map(m=>`<option ${m===l.method?"selected":""}>${m}</option>`).join("")}</select></div>
+ <div><span class="lbl">Value</span><input data-bind="legs.${x}.value" value="${l.value}"/></div>
+ <button class="del" data-rm="legs:${x}" style="align-self:center">&times;</button></div>
+ <div style="margin-top:6px"><span class="lbl">Stop loss %</span><input data-bind="legs.${x}.sl" value="${l.sl}" style="width:80px"/></div></div>`).join("");}
+function bind(){document.querySelectorAll("[data-bind]").forEach(el=>{const v=get(el.dataset.bind);if(el.value!==undefined&&v!==undefined&&el.tagName!=="SELECT")el.value=v;el.oninput=()=>{set(el.dataset.bind,el.value);pre();};el.onchange=()=>{set(el.dataset.bind,el.value);pre();};});}
+function all(){document.querySelectorAll("[data-seg]").forEach(seg);days();inds();conds();legs();bind();pre();}
+document.addEventListener("click",e=>{const b=e.target.closest("button");if(!b)return;
+ if(b.dataset.v!==undefined){set(b.closest("[data-seg]").dataset.seg,b.dataset.v==="true"?true:b.dataset.v==="false"?false:b.dataset.v);all();return;}
+ if(b.dataset.day){const d=b.dataset.day,a=S.session.days;a.includes(d)?a.splice(a.indexOf(d),1):a.push(d);days();pre();return;}
+ if(b.dataset.add){({ind:["inds",{name:"new",kind:"sma",window:20,tf:"5m"}],cond:["entry.rows",{l:"G.atm_iv",op:"gt",r:"0.5"}],leg:["legs",{side:"SELL",otype:"CALL",lots:1,expiry:"this_week",method:"delta",value:"0.3",sl:25}]})[b.dataset.add] && (()=>{const[p,o]=({ind:["inds",{name:"new",kind:"sma",window:20,tf:"5m"}],cond:["entry.rows",{l:"G.atm_iv",op:"gt",r:"0.5"}],leg:["legs",{side:"SELL",otype:"CALL",lots:1,expiry:"this_week",method:"delta",value:"0.3",sl:25}]})[b.dataset.add];get(p).push(o);all();})();return;}
+ if(b.dataset.rm){const[p,i]=b.dataset.rm.split(":");get(p).splice(+i,1);all();return;}
+});
+let chart;
+function fmt(n,d=2){return (n>=0?"":"") + Number(n).toLocaleString(undefined,{maximumFractionDigits:d});}
+async function run(){
+ const R=$("#results");R.style.display="block";R.innerHTML='<div class="hd">Running…</div>';
+ try{
+  const res=await fetch("/backtest",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(payload())});
+  const d=await res.json();
+  if(!d.ok){R.innerHTML='<div class="hd">Error</div><div class="err">'+(d.error||"failed")+(d.trace?"\n\n"+d.trace:"")+'</div>';return;}
+  const o=d.overview,rt=d.ratios;
+  const mc=(k,v,cls="")=>`<div class="mc"><div class="k">${k}</div><div class="v ${cls}">${v}</div></div>`;
+  R.innerHTML='<div class="hd">Results</div><div class="cards">'+
+   mc("total pnl",fmt(o.total_pnl),o.total_pnl>=0?"pos":"neg")+
+   mc("max dd",(o.max_dd*100).toFixed(2)+"%","neg")+
+   mc("trades",o.trades)+
+   mc("win rate",(o.win_rate*100).toFixed(0)+"%")+
+   mc("sharpe",rt.sharpe.toFixed(2))+
+   mc("profit factor",rt.profit_factor.toFixed(2))+
+   '</div><div style="margin-top:14px;height:240px"><canvas id="eq"></canvas></div>';
+  const labels=d.equity.map((p,i)=>i),data=d.equity.map(p=>p[1]);
+  if(chart)chart.destroy();
+  chart=new Chart($("#eq"),{type:"line",data:{labels,datasets:[{data,borderColor:"#5dcaa5",borderWidth:1.5,pointRadius:0,fill:false}]},
+   options:{plugins:{legend:{display:false}},scales:{x:{display:false},y:{ticks:{color:"#9a9a9e"},grid:{color:"#2c2c2f"}}},animation:false}});
+ }catch(err){R.innerHTML='<div class="hd">Error</div><div class="err">'+err+'</div>';}
+}
+$("#run").onclick=run;$("#name").oninput=pre;
+all();
+</script>
+</body>
+</html>

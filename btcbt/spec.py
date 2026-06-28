@@ -350,6 +350,11 @@ def _isnum(s) -> bool:
 
 
 def _operand(x) -> Operand:
+    if isinstance(x, dict):
+        if x.get("const") is not None:
+            return Operand(const=float(x["const"]))
+        return Operand(ref=x.get("ref"), fieldn=x.get("field"),
+                       offset=int(x.get("offset") or 0))
     if isinstance(x, (int, float)):
         return Operand(const=float(x))
     s = str(x).strip()

@@ -80,7 +80,3 @@ docs/         ARCHITECTURE.md
 ```bash
 python -m pytest tests/ -q
 ```
-
-## Status
-
-Phases 1–4 of the plan are implemented (engine → research ergonomics → accuracy → declarative platform). Not yet: out-of-sample / deflated-Sharpe validation, a risk/scenario engine, and P&L attribution. The bundled USDC dataset is ~5 days, so example results are diagnostic, not investment-meaningful.

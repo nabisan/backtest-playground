@@ -13,7 +13,7 @@ from zoneinfo import ZoneInfo
 
 import numpy as np
 
-from .conditions import PF, T, U, Expr, Scope
+from .conditions import F, PF, T, U, Expr, Scope
 from .engine import Strategy
 from .indicators import IndicatorSpec, Indicators
 from .types import DAY_NS, InstKind, Leg, OptType, Side, combo
@@ -73,6 +73,7 @@ class LegSpec:
     expiry: ExpirySpec
     strike: StrikeSpec
     risk: LegRisk = None
+    cond: "Group" = None        # optional per-leg entry gate
 
 
 @dataclass(frozen=True)
@@ -189,6 +190,8 @@ def _resolve(op: Operand, scope: Scope, extra: int = 0):
         return T(op.fieldn)(scope)
     if ref == "PF":
         return PF(op.fieldn)(scope)
+    if ref == "F":                       # per-instrument field (exit scope row)
+        return F(op.fieldn)(scope)
     if ref in ("U", "index", "forward", "market"):
         return U(op.fieldn or (ref if ref in ("index", "forward") else "index"))(scope)
     v = scope.indicators.value(ref, op.fieldn, off) if scope.indicators else float("nan")
@@ -205,6 +208,8 @@ def _cmp(c: Compare, scope: Scope) -> bool:
             return False
         return (lp <= rp and ln > rn) if c.op == "cross_above" else (lp >= rp and ln < rn)
     a, b = _resolve(c.left, scope), _resolve(c.right, scope)
+    if isinstance(a, np.ndarray) or isinstance(b, np.ndarray):
+        return False                   # per-instrument field used without a row (e.g. in entry)
     if a != a or b != b:               # nan during warmup
         return False
     return bool(_OPS[c.op](a, b))
@@ -276,6 +281,7 @@ def compile_spec(spec: StrategySpec) -> Strategy:
                 self.ind.add(isp)
             self.entry_expr = to_expr(spec.entry)
             self.exit_expr = to_expr(spec.exit) if spec.exit else None
+            self.leg_exprs = [to_expr(L.cond) if L.cond else None for L in spec.legs]
             self._entry_ts = {}
             self._day = None
             self._day_start_eq = None
@@ -322,8 +328,12 @@ def compile_spec(spec: StrategySpec) -> Strategy:
                 return
 
             if P.is_flat() and self.entry_expr(Scope(snap, ctx, mkt, self.ind)):
+                sc = Scope(snap, ctx, mkt, self.ind)
                 legs = []
-                for L in spec.legs:
+                for idx, L in enumerate(spec.legs):
+                    le = self.leg_exprs[idx]
+                    if le is not None and not le(sc):
+                        continue                     # this leg's own condition not met
                     if L.kind != InstKind.OPTION:
                         sym = snap.select().underlying().tradable().first()
                     else:
@@ -333,6 +343,8 @@ def compile_spec(spec: StrategySpec) -> Strategy:
                         return
                     legs.append(Leg(sym, L.side, float(L.lots) * float(L.lot_size)))
                     self._entry_ts[sym] = snap.ts
+                if not legs:
+                    return
                 ctx.submit_combo(combo(legs, qty=1.0, atomic=sess.linked_exit))
                 self._trades_today += 1
 
@@ -379,23 +391,29 @@ def spec_from_dict(d: dict) -> StrategySpec:
     inds = [IndicatorSpec(i["name"], i["kind"], {"window": int(i.get("window", 14))},
                           i.get("timeframe", i.get("tf", "5m")), i.get("source", "index"))
             for i in d.get("indicators", [])]
+    def _grp(dd, default):
+        items = []
+        for it in dd.get("rows", []):
+            if "l" in it:                      # a comparison
+                items.append(Compare(_operand(it["l"]), it["op"], _operand(it["r"])))
+            else:                              # a nested group
+                items.append(_grp(it, it.get("match", "AND")))
+        return Group(dd.get("match", default), items)
     e = d.get("entry", {})
-    entry = (Group(e.get("match", "AND"),
-                   [Compare(_operand(r["l"]), r["op"], _operand(r["r"])) for r in e["rows"]])
-             if e.get("rows") else None)
+    entry = _grp(e, "AND") if e.get("rows") else None
     x = d.get("exit", {})
-    exit_g = (Group(x.get("match", "OR"),
-                    [Compare(_operand(r["l"]), r["op"], _operand(r["r"])) for r in x["rows"]])
-              if x.get("rows") else None)
+    exit_g = _grp(x, "OR") if x.get("rows") else None
     legs = []
     for l in d.get("legs", []):
         sl = l.get("sl")
+        lc = l.get("cond")
         legs.append(LegSpec(
             Side[l["side"]], InstKind[l.get("kind", "OPTION")], OptType[l["otype"]],
             float(l.get("lots", 1)), int(l.get("lot_size", 1)),
             ExpirySpec(l.get("expiry", "this_week")),
             StrikeSpec(l.get("method", "delta"), l.get("value", "0.3")),
-            LegRisk(float(sl)) if sl not in (None, "") else None))
+            LegRisk(float(sl)) if sl not in (None, "") else None,
+            _grp(lc, lc.get("match", "AND")) if (lc and lc.get("rows")) else None))
     r = d.get("risk", {})
     num = lambda v: float(v) if _isnum(v) else None
     risk = RiskSpec(num(r.get("profit_cap")), num(r.get("loss_limit")),

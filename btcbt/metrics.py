@@ -1,6 +1,7 @@
 """Trade matching, summary stats, RunResult. Phase 1."""
 from __future__ import annotations
 
+import math
 from collections import defaultdict, deque
 from dataclasses import dataclass, field
 
@@ -174,14 +175,18 @@ def sortino(r: np.ndarray, bpy: float) -> float:
 
 
 def calmar(usd: np.ndarray, ts: np.ndarray) -> float:
-    if usd.size < 2 or usd[0] <= 0:
+    if usd.size < 2 or usd[0] <= 0 or usd[-1] <= 0:   # negative equity -> undefined CAGR
         return 0.0
     span = ts[-1] - ts[0]
     if span <= 0:
         return 0.0
-    cagr = (usd[-1] / usd[0]) ** (YEAR_NS / span) - 1.0
+    try:
+        cagr = (usd[-1] / usd[0]) ** (YEAR_NS / span) - 1.0
+    except (ValueError, OverflowError):
+        return 0.0
     mdd = abs(max_drawdown(usd))
-    return float(cagr / mdd) if mdd > 0 else 0.0
+    c = cagr / mdd if mdd > 0 else 0.0
+    return float(c) if math.isfinite(c) else 0.0
 
 
 def _streaks(trades):

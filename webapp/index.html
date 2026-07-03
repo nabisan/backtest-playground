@@ -62,7 +62,8 @@ table.tr tr.loss td{background:rgba(240,153,123,.06)}
   <div class="bar">
     <input id="name" value="Stability Condor" style="flex:1;min-width:160px;font-size:16px;font-weight:500"/>
     <button id="save">Save</button>
-    <select id="load" style="max-width:150px"></select>
+    <select id="preset" style="max-width:230px"></select>
+    <select id="load" style="max-width:140px"></select>
     <button id="specbtn" class="iconbtn" title="View the StrategySpec sent to the engine">{ }</button>
     <button class="pri" id="run">Run backtest</button>
   </div>
@@ -72,6 +73,16 @@ table.tr tr.loss td{background:rgba(240,153,123,.06)}
   <div id="specpanel" class="bx" style="display:none"><div class="hd">StrategySpec sent to engine</div><pre id="pre"></pre></div>
 
   <div id="results" style="display:none" class="bx"></div>
+
+  <div class="bx">
+    <div class="hd">Sweep a family</div>
+    <div class="row">
+      <div><span class="lbl">Group</span><select id="sweepgroup" style="min-width:220px"></select></div>
+      <div><span class="lbl">Rank by</span><select id="sweepmetric"><option value="sharpe">sharpe</option><option value="total_pnl">total pnl</option><option value="profit_factor">profit factor</option><option value="calmar">calmar</option><option value="sortino">sortino</option><option value="win_rate">win rate</option><option value="trades">trades</option></select></div>
+      <button class="pri" id="sweepbtn">Run sweep</button>
+    </div>
+    <div id="sweepout" style="margin-top:12px"></div>
+  </div>
 
   <div class="bx">
     <div class="hd">Session</div>
@@ -91,8 +102,6 @@ table.tr tr.loss td{background:rgba(240,153,123,.06)}
     <div class="hd">Entry conditions</div>
     <div style="margin:0 0 10px"><span class="lbl">Match</span><div class="seg" data-seg="entry.match" data-opts="AND,OR"></div></div>
     <div id="entry_conds"></div>
-    <button class="add" data-add="entry:iv">+ Indicator vs value</button>
-    <button class="add" data-add="entry:ii" style="margin-left:8px">+ Indicator vs indicator</button>
   </div>
 
   <div class="bx">
@@ -123,19 +132,21 @@ const PRICES=[["index","Index / spot"],["forward","Forward"]];
 const TIMES=[["hour","Hour"],["minute","Minute"],["dow","Day of week"],["dom","Day of month"],["month","Month"],["dte","Days to expiry"],["days_in_trade","Days in trade"]];
 const FIELDS={stochastic:[["stoch","%K"],["stoch_signal","%D"]],macd:[["macd","MACD"],["signal","Signal"]]};
 const FLAB={stoch:"%K",stoch_signal:"%D",macd:"MACD",signal:"signal"};
+const INSTF=[["delta","Δ delta"],["gamma","Γ gamma"],["vega","V vega"],["theta","Θ theta"],["iv","IV"],["mark","mark px"],["moneyness","moneyness"],["tte","time to expiry (yr)"]];
+const CATSX=CATS.concat([["instrument","Position leg (greeks)"]]);
 const IND=(name,field,offset=0)=>({kind:"indicator",name,field,offset});
 const CONST=v=>({kind:"const",const:v});
 
 const S={name:"Stability Condor",
  session:{holding:"intraday",direction:"long",start:"09:20",squareoff:"15:15",days:["MON","TUE","WED","THU","FRI"],linked_exit:true},
- inds:[{name:"sma_20",kind:"sma",window:20,tf:"15m"},{name:"atr_14",kind:"atr",window:14,tf:"15m"},{name:"stoch",kind:"stochastic",window:14,tf:"15m"}],
+ inds:[{name:"sma_20",kind:"sma",window:20,tf:"15m",src:"index"},{name:"atr_14",kind:"atr",window:14,tf:"15m",src:"index"},{name:"stoch",kind:"stochastic",window:14,tf:"15m",src:"index"}],
  entry:{match:"AND",rows:[{left:IND("stoch","stoch"),op:"ge",right:CONST(35)},{left:IND("stoch","stoch"),op:"le",right:CONST(65)},{left:IND("stoch","stoch"),op:"gt",right:IND("stoch","stoch_signal")},{left:IND("atr_14"),op:"lt",right:IND("sma_20")}]},
  exit:{enabled:false,match:"OR",rows:[]},
  legs:[{side:"SELL",otype:"CALL",lots:1,expiry:"this_month",method:"moneyness",value:"ATM",sl:25},{side:"SELL",otype:"PUT",lots:1,expiry:"this_month",method:"moneyness",value:"ATM",sl:25},{side:"BUY",otype:"CALL",lots:1,expiry:"this_month",method:"moneyness",value:"OTM+1",sl:25},{side:"BUY",otype:"PUT",lots:1,expiry:"this_month",method:"moneyness",value:"OTM+1",sl:25}],
  risk:{profit_cap:"50000",loss_limit:"8000",max_trades:"100"}};
 
 const $=s=>document.querySelector(s);
-const get=p=>p.split(".").reduce((o,k)=>o[k],S);
+const get=p=>p.split(".").reduce((o,k)=>o==null?undefined:o[k],S);
 const set=(p,v)=>{const k=p.split(".");let o=S;for(let i=0;i<k.length-1;i++)o=o[k[i]];o[k[k.length-1]]=v;};
 
 function normOp(o){
@@ -143,6 +154,7 @@ function normOp(o){
  else if(o.kind==="global"){o.name=GLOBALS.some(g=>g[0]===o.name)?o.name:"atm_iv";o.offset=+o.offset||0;}
  else if(o.kind==="price"){o.name=PRICES.some(p=>p[0]===o.name)?o.name:"index";}
  else if(o.kind==="time"){o.name=TIMES.some(t=>t[0]===o.name)?o.name:"hour";}
+ else if(o.kind==="instrument"){o.name=INSTF.some(f=>f[0]===o.name)?o.name:"delta";}
  else{o.const=o.const===""||o.const==null?0:o.const;}
 }
 function opLabel(o){
@@ -151,6 +163,7 @@ function opLabel(o){
  if(o.kind==="global"){const g=GLOBALS.find(x=>x[0]===o.name);return (g?g[1]:o.name)+(o.offset?` [${o.offset} ago]`:"");}
  if(o.kind==="price"){const p=PRICES.find(x=>x[0]===o.name);return p?p[1]:o.name;}
  if(o.kind==="time"){const t=TIMES.find(x=>x[0]===o.name);return t?t[1]:o.name;}
+ if(o.kind==="instrument"){const f=INSTF.find(x=>x[0]===o.name);return "leg "+(f?f[1]:o.name);}
  return "?";
 }
 function wire(o){
@@ -159,69 +172,214 @@ function wire(o){
  if(o.kind==="global")return{ref:"G",field:o.name,offset:+o.offset||0};
  if(o.kind==="price")return{ref:o.name};
  if(o.kind==="time")return{ref:"T",field:o.name};
+ if(o.kind==="instrument")return{ref:"F",field:o.name};
 }
-function rows2wire(rows){return rows.map(r=>({l:wire(r.left),op:r.op,r:wire(r.right)}));}
-function payload(){S.name=$("#name").value;const p={name:S.name,session:S.session,
- indicators:S.inds.map(i=>({name:i.name,kind:i.kind,window:+i.window,timeframe:i.tf})),
- entry:{match:S.entry.match,rows:rows2wire(S.entry.rows)},legs:S.legs,risk:S.risk,run:{cash:100000,margin:"linear"}};
- if(S.exit.enabled&&S.exit.rows.length)p.exit={match:S.exit.match,rows:rows2wire(S.exit.rows)};return p;}
+function rows2wire(rows){return rows.map(r=>r.match!==undefined?{match:r.match,rows:rows2wire(r.rows)}:{l:wire(r.left),op:r.op,r:wire(r.right)});}
+function payloadOf(St){const p={name:St.name||"spec",session:St.session,
+ indicators:(St.inds||[]).map(i=>({name:i.name,kind:i.kind,window:+i.window,timeframe:i.tf,source:i.src||"index"})),
+ entry:{match:St.entry.match,rows:rows2wire(St.entry.rows)},
+ legs:St.legs.map(l=>({...l,cond:(l.cond&&l.cond.rows&&l.cond.rows.length)?{match:l.cond.match,rows:rows2wire(l.cond.rows)}:undefined})),
+ risk:St.risk||{},run:{cash:100000,margin:"linear"}};
+ if(St.exit&&St.exit.enabled&&St.exit.rows.length)p.exit={match:St.exit.match,rows:rows2wire(St.exit.rows)};return p;}
+function payload(){S.name=$("#name").value;return payloadOf(S);}
 function pre(){$("#pre").textContent=JSON.stringify(payload(),null,2);try{localStorage.setItem("btcbt:_last",JSON.stringify(S));}catch(e){}}
 
 function sel(path,opts,val){return `<select data-struct data-bind="${path}">`+opts.map(([v,l])=>`<option value="${v}" ${String(val)===String(v)?"selected":""}>${l}</option>`).join("")+`</select>`;}
 function offset(path,v){return sel(path,[["0","now"],["1","1 bar ago"],["2","2 ago"],["3","3 ago"],["5","5 ago"]],v||0);}
-function opPicker(sec,i,side){
- const o=S[sec].rows[i][side],b=`${sec}.rows.${i}.${side}`;
- let h=sel(`${b}.kind`,CATS,o.kind);
+function opPicker(gpath,i,side){
+ const sec=gpath.split(".")[0],o=get(`${gpath}.rows.${i}`)[side],b=`${gpath}.rows.${i}.${side}`;
+ let h=sel(`${b}.kind`,sec==="exit"?CATSX:CATS,o.kind);
  if(o.kind==="indicator"){h+=sel(`${b}.name`,S.inds.map(x=>[x.name,x.name]),o.name);const ind=S.inds.find(x=>x.name===o.name),fs=FIELDS[ind?ind.kind:""];if(fs)h+=sel(`${b}.field`,fs,o.field);h+=offset(`${b}.offset`,o.offset);}
  else if(o.kind==="global"){h+=sel(`${b}.name`,GLOBALS,o.name)+offset(`${b}.offset`,o.offset);}
  else if(o.kind==="price"){h+=sel(`${b}.name`,PRICES,o.name);}
  else if(o.kind==="time"){h+=sel(`${b}.name`,TIMES,o.name);}
+ else if(o.kind==="instrument"){h+=sel(`${b}.name`,INSTF,o.name);}
  else{h+=`<input data-struct type="number" step="any" data-bind="${b}.const" value="${o.const}" style="width:90px"/>`;}
  return `<span class="opg">${h}</span>`;
 }
-function condsHTML(sec){
- S[sec].rows.forEach(r=>{normOp(r.left);normOp(r.right);});
- return S[sec].rows.map((r,x)=>`<div class="cond"><div class="crow"><span class="lbl" style="margin:0">Compare</span>${opPicker(sec,x,"left")}${sel(`${sec}.rows.${x}.op`,OPS,r.op)}${opPicker(sec,x,"right")}<button class="del" data-rm="${sec}.rows:${x}" style="margin-left:auto">&times;</button></div><div class="sent"><b>${opLabel(r.left)}</b> ${(OPS.find(o=>o[0]===r.op)||["",r.op])[1]} <b>${opLabel(r.right)}</b></div></div>`).join("");
+function normRows(rows){rows.forEach(r=>{if(r.match!==undefined)normRows(r.rows);else{normOp(r.left);normOp(r.right);}});}
+function renderGroup(gpath){
+ const g=get(gpath);normRows(g.rows);
+ const items=g.rows.map((r,i)=>{
+  if(r.match!==undefined)
+   return `<div class="cond" style="border-style:dashed"><div class="crow"><span class="lbl" style="margin:0">Group</span><div class="seg" data-seg="${gpath}.rows.${i}.match" data-opts="AND,OR"></div><button class="del" data-rm="${gpath}.rows:${i}" style="margin-left:auto">&times;</button></div>${renderGroup(`${gpath}.rows.${i}`)}</div>`;
+  return `<div class="cond"><div class="crow"><span class="lbl" style="margin:0">Compare</span>${opPicker(gpath,i,"left")}${sel(`${gpath}.rows.${i}.op`,OPS,r.op)}${opPicker(gpath,i,"right")}<button class="del" data-rm="${gpath}.rows:${i}" style="margin-left:auto">&times;</button></div><div class="sent"><b>${opLabel(r.left)}</b> ${(OPS.find(o=>o[0]===r.op)||["",r.op])[1]} <b>${opLabel(r.right)}</b></div></div>`;
+ }).join("");
+ return items+`<div style="margin-top:6px"><button class="add" data-addc="${gpath}:iv">+ value</button> <button class="add" data-addc="${gpath}:ii" style="margin-left:6px">+ ind vs ind</button> <button class="add" data-addg="${gpath}" style="margin-left:6px">+ group ( )</button></div>`;
 }
 
 function seg(el){const o=el.dataset.opts.split(",");el.innerHTML=o.map(v=>`<button data-v="${v}">${v}</button>`).join("");const c=String(get(el.dataset.seg));[...el.children].forEach(b=>b.classList.toggle("on",b.dataset.v===c));}
 function days(){$("#days").innerHTML=DAYS.map(d=>`<button class="chip ${S.session.days.includes(d)?"on":""}" data-day="${d}">${d}</button>`).join("");}
-function inds(){$("#inds").innerHTML=S.inds.map((i,x)=>`<div class="g" style="grid-template-columns:1.3fr 1fr .8fr .8fr auto"><input data-struct data-bind="inds.${x}.name" value="${i.name}"/><select data-struct data-bind="inds.${x}.kind">${KINDS.map(k=>`<option ${k===i.kind?"selected":""}>${k}</option>`).join("")}</select><input data-bind="inds.${x}.window" value="${i.window}"/><input data-bind="inds.${x}.tf" value="${i.tf}"/><button class="del" data-rm="inds:${x}">&times;</button></div>`).join("");}
-function legs(){$("#legs").innerHTML=S.legs.map((l,x)=>`<div class="legc"><div class="g" style="grid-template-columns:.8fr .8fr .5fr 1fr 1fr .8fr auto"><div><span class="lbl">Side</span><select data-bind="legs.${x}.side"><option ${l.side=="SELL"?"selected":""}>SELL</option><option ${l.side=="BUY"?"selected":""}>BUY</option></select></div><div><span class="lbl">Type</span><select data-bind="legs.${x}.otype"><option ${l.otype=="CALL"?"selected":""}>CALL</option><option ${l.otype=="PUT"?"selected":""}>PUT</option></select></div><div><span class="lbl">Lots</span><input data-bind="legs.${x}.lots" value="${l.lots}"/></div><div><span class="lbl">Expiry</span><select data-bind="legs.${x}.expiry">${["this_week","next_week","this_month","next_month"].map(e=>`<option ${e===l.expiry?"selected":""}>${e}</option>`).join("")}</select></div><div><span class="lbl">Strike</span><select data-bind="legs.${x}.method">${["moneyness","delta","premium"].map(m=>`<option ${m===l.method?"selected":""}>${m}</option>`).join("")}</select></div><div><span class="lbl">Value</span><input data-bind="legs.${x}.value" value="${l.value}"/></div><button class="del" data-rm="legs:${x}" style="align-self:center">&times;</button></div><div style="margin-top:6px"><span class="lbl">Stop loss %</span><input data-bind="legs.${x}.sl" value="${l.sl}" style="width:80px"/></div></div>`).join("");}
-function entry(){$("#entry_conds").innerHTML=condsHTML("entry");}
+const SRCS=[["index","index"]].concat(GLOBALS);
+function inds(){$("#inds").innerHTML=S.inds.map((i,x)=>`<div class="g" style="grid-template-columns:1.2fr 1fr 1.2fr .7fr .7fr auto"><input data-struct data-bind="inds.${x}.name" value="${i.name}"/><select data-struct data-bind="inds.${x}.kind">${KINDS.map(k=>`<option ${k===i.kind?"selected":""}>${k}</option>`).join("")}</select><select data-bind="inds.${x}.src" title="source">${SRCS.map(([v,lb])=>`<option value="${v}" ${(i.src||"index")===v?"selected":""}>${lb}</option>`).join("")}</select><input data-bind="inds.${x}.window" value="${i.window}" title="window"/><input data-bind="inds.${x}.tf" value="${i.tf}" title="timeframe"/><button class="del" data-rm="inds:${x}">&times;</button></div>`).join("");}
+function legs(){
+ S.legs.forEach(l=>{if(!l.cond)l.cond={match:"AND",rows:[]};});
+ $("#legs").innerHTML=S.legs.map((l,x)=>`<div class="legc"><div class="g" style="grid-template-columns:.8fr .8fr .5fr 1fr 1fr .8fr auto"><div><span class="lbl">Side</span><select data-bind="legs.${x}.side"><option ${l.side=="SELL"?"selected":""}>SELL</option><option ${l.side=="BUY"?"selected":""}>BUY</option></select></div><div><span class="lbl">Type</span><select data-bind="legs.${x}.otype"><option ${l.otype=="CALL"?"selected":""}>CALL</option><option ${l.otype=="PUT"?"selected":""}>PUT</option></select></div><div><span class="lbl">Lots</span><input data-bind="legs.${x}.lots" value="${l.lots}"/></div><div><span class="lbl">Expiry</span><select data-bind="legs.${x}.expiry">${["this_week","next_week","this_month","next_month"].map(e=>`<option ${e===l.expiry?"selected":""}>${e}</option>`).join("")}</select></div><div><span class="lbl">Strike</span><select data-bind="legs.${x}.method">${["moneyness","delta","premium"].map(m=>`<option ${m===l.method?"selected":""}>${m}</option>`).join("")}</select></div><div><span class="lbl">Value</span><input data-bind="legs.${x}.value" value="${l.value}"/></div><button class="del" data-rm="legs:${x}" style="align-self:center">&times;</button></div>`+
+  `<div style="margin-top:6px"><span class="lbl">Stop loss %</span><input data-bind="legs.${x}.sl" value="${l.sl}" style="width:80px"/></div>`+
+  `<div style="margin-top:8px"><span class="lbl">Enter this leg when (optional) · match</span><div class="seg" data-seg="legs.${x}.cond.match" data-opts="AND,OR"></div></div>`+
+  renderGroup(`legs.${x}.cond`)+
+  `</div>`).join("");}
+function entry(){$("#entry_conds").innerHTML=renderGroup("entry");}
 function exitSec(){
  $("#exittog").innerHTML=`<button class="chip ${S.exit.enabled?"on":""}" id="exiten">${S.exit.enabled?"enabled":"disabled — click to enable"}</button>`;
  $("#exitbody").innerHTML = S.exit.enabled
-  ? `<div style="margin:0 0 10px"><span class="lbl">Match</span><div class="seg" data-seg="exit.match" data-opts="AND,OR"></div></div><div id="exit_conds">${condsHTML("exit")}</div><button class="add" data-add="exit:iv">+ Indicator vs value</button><button class="add" data-add="exit:ii" style="margin-left:8px">+ Indicator vs indicator</button>`
+  ? `<div style="margin:0 0 10px"><span class="lbl">Match</span><div class="seg" data-seg="exit.match" data-opts="AND,OR"></div></div>${renderGroup("exit")}`
   : `<div class="sent">No exit rule — positions held until square-off / expiry settlement.</div>`;
 }
 function bind(){document.querySelectorAll("[data-bind]").forEach(el=>{const v=get(el.dataset.bind);if(el.tagName!=="SELECT"&&v!==undefined&&v!==null)el.value=v;const st=el.hasAttribute("data-struct");const h=()=>{set(el.dataset.bind,el.type==="number"?(el.value===""?"":+el.value):el.value);st?all():pre();};el.onchange=h;if(!st&&el.tagName!=="SELECT")el.oninput=h;});}
-function all(){document.querySelectorAll("[data-seg]").forEach(seg);days();inds();entry();exitSec();legs();bind();pre();}
+function all(){days();inds();entry();exitSec();legs();document.querySelectorAll("[data-seg]").forEach(seg);bind();pre();}
 
-function addCond(sec,type){const n=(S.inds[0]||{}).name,m=(S.inds[1]||S.inds[0]||{}).name;
- if(type==="iv")S[sec].rows.push({left:n?IND(n):{kind:"global",name:"atm_iv",offset:0},op:"gt",right:CONST(0)});
- else S[sec].rows.push(n?{left:IND(n),op:"gt",right:IND(m)}:{left:{kind:"global",name:"atm_iv",offset:0},op:"gt",right:{kind:"global",name:"pcr_oi",offset:0}});}
+function addCompare(gp,type){const n=(S.inds[0]||{}).name,m=(S.inds[1]||S.inds[0]||{}).name,rows=get(gp).rows;
+ if(type==="iv")rows.push({left:n?IND(n):{kind:"global",name:"atm_iv",offset:0},op:"gt",right:CONST(0)});
+ else rows.push(n?{left:IND(n),op:"gt",right:IND(m)}:{left:{kind:"global",name:"atm_iv",offset:0},op:"gt",right:{kind:"global",name:"pcr_oi",offset:0}});}
 
 document.addEventListener("click",e=>{const b=e.target.closest("button");if(!b)return;
  if(b.id==="exiten"){S.exit.enabled=!S.exit.enabled;all();return;}
  if(b.dataset.v!==undefined){set(b.closest("[data-seg]").dataset.seg,b.dataset.v==="true"?true:b.dataset.v==="false"?false:b.dataset.v);all();return;}
  if(b.dataset.day){const d=b.dataset.day,a=S.session.days;a.includes(d)?a.splice(a.indexOf(d),1):a.push(d);days();pre();return;}
- if(b.dataset.add==="ind"){S.inds.push({name:"ind_"+(S.inds.length+1),kind:"sma",window:20,tf:"5m"});all();return;}
- if(b.dataset.add==="leg"){S.legs.push({side:"SELL",otype:"CALL",lots:1,expiry:"this_week",method:"delta",value:"0.3",sl:25});all();return;}
- if(b.dataset.add&&b.dataset.add.includes(":")){const[sec,t]=b.dataset.add.split(":");addCond(sec,t);all();return;}
+ if(b.dataset.add==="ind"){S.inds.push({name:"ind_"+(S.inds.length+1),kind:"sma",window:20,tf:"5m",src:"index"});all();return;}
+ if(b.dataset.add==="leg"){S.legs.push({side:"SELL",otype:"CALL",lots:1,expiry:"this_week",method:"delta",value:"0.3",sl:25,cond:{match:"AND",rows:[]}});all();return;}
+ if(b.dataset.addc){const[gp,t]=b.dataset.addc.split(":");addCompare(gp,t);all();return;}
+ if(b.dataset.addg){get(b.dataset.addg).rows.push({match:"AND",rows:[]});all();return;}
  if(b.dataset.rm){const[p,i]=b.dataset.rm.split(":");get(p).splice(+i,1);all();return;}
 });
 
 function savedKeys(){return Object.keys(localStorage).filter(k=>k.startsWith("btcbt:")&&k!=="btcbt:_last").map(k=>k.slice(6));}
 function refreshSaved(){$("#load").innerHTML='<option value="">Load saved…</option>'+savedKeys().map(n=>`<option>${n}</option>`).join("");}
 $("#save").onclick=()=>{S.name=$("#name").value;localStorage.setItem("btcbt:"+S.name,JSON.stringify(S));refreshSaved();};
-$("#load").onchange=e=>{const raw=localStorage.getItem("btcbt:"+e.target.value);if(!raw)return;const o=JSON.parse(raw);Object.keys(o).forEach(k=>S[k]=o[k]);if(!S.exit)S.exit={enabled:false,match:"OR",rows:[]};$("#name").value=S.name;all();};
+$("#load").onchange=e=>{const raw=localStorage.getItem("btcbt:"+e.target.value);if(!raw)return;loadSpec(JSON.parse(raw));};
+function loadSpec(o){Object.keys(o).forEach(k=>S[k]=o[k]);if(!S.exit)S.exit={enabled:false,match:"OR",rows:[]};$("#name").value=S.name;all();}
+
+// ---- strategy library -----------------------------------------------------
+const _SS=(o={})=>({holding:"overnight",direction:"both",start:"00:00",squareoff:"00:00",days:[...DAYS],linked_exit:true,...o});
+const _L=(side,otype,method,value,o={})=>({side,otype,lots:o.lots||1,expiry:o.expiry||"this_week",method,value,sl:o.sl??null,cond:o.cond});
+const _R=(o={})=>({profit_cap:o.profit_cap??"",loss_limit:o.loss_limit??"",max_trades:o.max_trades??""});
+const _NX={enabled:false,match:"OR",rows:[]};
+const _dteExit=n=>({enabled:true,match:"OR",rows:[{left:{kind:"time",name:"dte"},op:"le",right:CONST(n)}]});
+const _S=(legs,o={})=>({session:_SS(o.session),inds:o.inds||[],entry:o.entry||{match:"AND",rows:[]},exit:o.exit||_NX,legs,risk:_R(o.risk||{})});
+const D=(v)=>String(v);  // delta value as string
+const _G=(n,o=0)=>({kind:"global",name:n,offset:o});       // global chain operand
+const _T=n=>({kind:"time",name:n});                          // time operand
+const _I=n=>({kind:"instrument",name:n});                    // position leg greek (exit only)
+const _C=(l,op,r)=>({left:l,op,right:r});                    // comparison row
+const _GR=(m,...rows)=>({match:m,rows});                     // (nested) condition group
+const _EX=(m,...rows)=>({enabled:true,match:m,rows});        // enabled exit group
+
+const PRESETS=[
+ ["Premium selling","Short straddle (ATM)",_S([_L("SELL","CALL","moneyness","ATM"),_L("SELL","PUT","moneyness","ATM")])],
+ ["Premium selling","Short strangle (25Δ)",_S([_L("SELL","CALL","delta",D(0.25)),_L("SELL","PUT","delta",D(0.25))])],
+ ["Premium selling","Short strangle (10Δ, wide)",_S([_L("SELL","CALL","delta",D(0.10)),_L("SELL","PUT","delta",D(0.10))])],
+ ["Premium selling","Iron condor (30/15Δ)",_S([_L("SELL","CALL","delta",D(0.30)),_L("SELL","PUT","delta",D(0.30)),_L("BUY","CALL","delta",D(0.15)),_L("BUY","PUT","delta",D(0.15))])],
+ ["Premium selling","Iron butterfly",_S([_L("SELL","CALL","moneyness","ATM"),_L("SELL","PUT","moneyness","ATM"),_L("BUY","CALL","moneyness","OTM+2"),_L("BUY","PUT","moneyness","OTM+2")])],
+ ["Premium selling","Jade lizard",_S([_L("SELL","PUT","delta",D(0.30)),_L("SELL","CALL","delta",D(0.30)),_L("BUY","CALL","delta",D(0.15))])],
+ ["Premium selling","Cash-secured put (20Δ)",_S([_L("SELL","PUT","delta",D(0.20))])],
+ ["Premium selling","Naked call (25Δ)",_S([_L("SELL","CALL","delta",D(0.25))])],
+
+ ["Vertical spreads","Bull put spread",_S([_L("SELL","PUT","delta",D(0.30)),_L("BUY","PUT","delta",D(0.15))])],
+ ["Vertical spreads","Bear call spread",_S([_L("SELL","CALL","delta",D(0.30)),_L("BUY","CALL","delta",D(0.15))])],
+ ["Vertical spreads","Bull call (debit)",_S([_L("BUY","CALL","delta",D(0.50)),_L("SELL","CALL","delta",D(0.25))])],
+ ["Vertical spreads","Bear put (debit)",_S([_L("BUY","PUT","delta",D(0.50)),_L("SELL","PUT","delta",D(0.25))])],
+
+ ["Long volatility","Long straddle (ATM)",_S([_L("BUY","CALL","moneyness","ATM"),_L("BUY","PUT","moneyness","ATM")])],
+ ["Long volatility","Long strangle (25Δ)",_S([_L("BUY","CALL","delta",D(0.25)),_L("BUY","PUT","delta",D(0.25))])],
+ ["Long volatility","Call ratio backspread (1×2)",_S([_L("SELL","CALL","moneyness","ATM"),_L("BUY","CALL","delta",D(0.25),{lots:2})])],
+ ["Long volatility","Put ratio backspread (1×2)",_S([_L("SELL","PUT","moneyness","ATM"),_L("BUY","PUT","delta",D(0.25),{lots:2})])],
+
+ ["Directional / skew","Risk reversal (bullish)",_S([_L("SELL","PUT","delta",D(0.25)),_L("BUY","CALL","delta",D(0.25))],{session:{direction:"long"}})],
+ ["Directional / skew","Risk reversal (bearish)",_S([_L("BUY","PUT","delta",D(0.25)),_L("SELL","CALL","delta",D(0.25))],{session:{direction:"short"}})],
+ ["Directional / skew","Short put (bullish)",_S([_L("SELL","PUT","delta",D(0.20))],{session:{direction:"long"}})],
+ ["Directional / skew","Short call (bearish)",_S([_L("SELL","CALL","delta",D(0.20))],{session:{direction:"short"}})],
+
+ ["Calendar / term","Call calendar",_S([_L("SELL","CALL","moneyness","ATM",{expiry:"this_week"}),_L("BUY","CALL","moneyness","ATM",{expiry:"next_week"})])],
+ ["Calendar / term","Put calendar",_S([_L("SELL","PUT","moneyness","ATM",{expiry:"this_week"}),_L("BUY","PUT","moneyness","ATM",{expiry:"next_week"})])],
+ ["Calendar / term","Double calendar",_S([_L("SELL","CALL","moneyness","ATM",{expiry:"this_week"}),_L("BUY","CALL","moneyness","ATM",{expiry:"next_week"}),_L("SELL","PUT","moneyness","ATM",{expiry:"this_week"}),_L("BUY","PUT","moneyness","ATM",{expiry:"next_week"})])],
+ ["Calendar / term","Term-structure calendar (slope>0)",_S([_L("SELL","CALL","moneyness","ATM",{expiry:"this_week"}),_L("BUY","CALL","moneyness","ATM",{expiry:"next_week"})],{entry:{match:"AND",rows:[{left:{kind:"global",name:"term_slope",offset:0},op:"gt",right:CONST(0)}]}})],
+
+ ["Vol-gated / niche","IV-rank short strangle (>0.7)",_S([_L("SELL","CALL","delta",D(0.20)),_L("SELL","PUT","delta",D(0.20))],{inds:[{name:"ivrank",kind:"rank",window:480,tf:"5m",src:"atm_iv"}],entry:{match:"AND",rows:[{left:IND("ivrank"),op:"gt",right:CONST(0.7)}]},exit:{enabled:true,match:"OR",rows:[{left:IND("ivrank"),op:"lt",right:CONST(0.3)},{left:{kind:"time",name:"dte"},op:"le",right:CONST(1)}]}})],
+ ["Vol-gated / niche","Sell straddle when IV rich",_S([_L("SELL","CALL","moneyness","ATM"),_L("SELL","PUT","moneyness","ATM")],{inds:[{name:"ivma",kind:"sma",window:12,tf:"5m",src:"atm_iv"}],entry:{match:"AND",rows:[{left:{kind:"global",name:"atm_iv",offset:0},op:"gt",right:IND("ivma")}]},exit:_dteExit(1)})],
+ ["Vol-gated / niche","PCR contrarian straddle (>1.2)",_S([_L("SELL","CALL","moneyness","ATM"),_L("SELL","PUT","moneyness","ATM")],{entry:{match:"AND",rows:[{left:{kind:"global",name:"pcr_oi",offset:0},op:"gt",right:CONST(1.2)}]}})],
+ ["Vol-gated / niche","Skew harvest (25Δ risk reversal)",_S([_L("SELL","PUT","delta",D(0.25)),_L("BUY","CALL","delta",D(0.25))],{entry:{match:"AND",rows:[{left:{kind:"global",name:"skew_25",offset:0},op:"gt",right:CONST(0.02)}]}})],
+ ["Vol-gated / niche","Weekly short straddle + 25% SL",_S([_L("SELL","CALL","moneyness","ATM",{sl:25}),_L("SELL","PUT","moneyness","ATM",{sl:25})],{exit:_dteExit(1)})],
+ ["Vol-gated / niche","Iron condor + daily risk caps",_S([_L("SELL","CALL","delta",D(0.30)),_L("SELL","PUT","delta",D(0.30)),_L("BUY","CALL","delta",D(0.15)),_L("BUY","PUT","delta",D(0.15))],{risk:{loss_limit:8000,max_trades:3}})],
+
+ ["Structured / niche","Strap (2 calls + 1 put)",_S([_L("BUY","CALL","moneyness","ATM",{lots:2}),_L("BUY","PUT","moneyness","ATM")])],
+ ["Structured / niche","Strip (1 call + 2 puts)",_S([_L("BUY","CALL","moneyness","ATM"),_L("BUY","PUT","moneyness","ATM",{lots:2})])],
+ ["Structured / niche","Guts (short ITM strangle)",_S([_L("SELL","CALL","delta",D(0.70)),_L("SELL","PUT","delta",D(0.70))])],
+ ["Structured / niche","Big lizard (straddle + long call wing)",_S([_L("SELL","CALL","moneyness","ATM"),_L("SELL","PUT","moneyness","ATM"),_L("BUY","CALL","moneyness","OTM+2")])],
+ ["Structured / niche","Call broken-wing butterfly",_S([_L("BUY","CALL","moneyness","ATM"),_L("SELL","CALL","moneyness","OTM+1",{lots:2}),_L("BUY","CALL","moneyness","OTM+3")])],
+ ["Structured / niche","Put broken-wing butterfly",_S([_L("BUY","PUT","moneyness","ATM"),_L("SELL","PUT","moneyness","OTM+1",{lots:2}),_L("BUY","PUT","moneyness","OTM+3")])],
+ ["Structured / niche","Call front ratio (credit)",_S([_L("BUY","CALL","moneyness","ATM"),_L("SELL","CALL","moneyness","OTM+2",{lots:2})])],
+ ["Structured / niche","Put front ratio (credit)",_S([_L("BUY","PUT","moneyness","ATM"),_L("SELL","PUT","moneyness","OTM+2",{lots:2})])],
+ ["Structured / niche","Reverse iron condor (long vol)",_S([_L("BUY","CALL","delta",D(0.30)),_L("BUY","PUT","delta",D(0.30)),_L("SELL","CALL","delta",D(0.15)),_L("SELL","PUT","delta",D(0.15))])],
+ ["Structured / niche","Skewed strangle (30Δ put / 15Δ call)",_S([_L("SELL","PUT","delta",D(0.30)),_L("SELL","CALL","delta",D(0.15))])],
+ ["Structured / niche","Synthetic long (buy call, sell put)",_S([_L("BUY","CALL","moneyness","ATM"),_L("SELL","PUT","moneyness","ATM")],{session:{direction:"long"}})],
+ ["Structured / niche","Synthetic short (sell call, buy put)",_S([_L("SELL","CALL","moneyness","ATM"),_L("BUY","PUT","moneyness","ATM")],{session:{direction:"short"}})],
+ ["Structured / niche","Diagonal call spread",_S([_L("SELL","CALL","moneyness","OTM+1",{expiry:"this_week"}),_L("BUY","CALL","moneyness","ATM",{expiry:"next_week"})])],
+ ["Structured / niche","Call ratio backspread (1×3)",_S([_L("SELL","CALL","moneyness","ATM"),_L("BUY","CALL","moneyness","OTM+1",{lots:3})])],
+ ["Structured / niche","Bear call ladder",_S([_L("SELL","CALL","delta",D(0.40)),_L("BUY","CALL","delta",D(0.25)),_L("BUY","CALL","delta",D(0.15))])],
+ ["Structured / niche","Narrow iron condor (15/8Δ)",_S([_L("SELL","CALL","delta",D(0.15)),_L("SELL","PUT","delta",D(0.15)),_L("BUY","CALL","delta",D(0.08)),_L("BUY","PUT","delta",D(0.08))])],
+ ["Structured / niche","Wide iron condor (40/20Δ)",_S([_L("SELL","CALL","delta",D(0.40)),_L("SELL","PUT","delta",D(0.40)),_L("BUY","CALL","delta",D(0.20)),_L("BUY","PUT","delta",D(0.20))])],
+
+ ["Time-based","0DTE short straddle (intraday)",_S([_L("SELL","CALL","moneyness","ATM"),_L("SELL","PUT","moneyness","ATM")],{session:{holding:"intraday",start:"00:05",squareoff:"07:55"}})],
+ ["Time-based","Weekend straddle (Fri expiry)",_S([_L("SELL","CALL","moneyness","ATM"),_L("SELL","PUT","moneyness","ATM")],{session:{days:["FRI"]}})],
+ ["Time-based","Roll near expiry (dte≤1 exit)",_S([_L("SELL","CALL","delta",D(0.25)),_L("SELL","PUT","delta",D(0.25))],{exit:_dteExit(1)})],
+
+ ["Advanced / conditional","Regime strangle (IV+PCR or skew)",_S([_L("SELL","CALL","delta",D(0.20)),_L("SELL","PUT","delta",D(0.20))],{entry:_GR("OR",_GR("AND",_C(_G("atm_iv"),"gt",CONST(0.6)),_C(_G("pcr_oi"),"le",CONST(1.3))),_C(_G("skew_25"),"gt",CONST(0.03))),exit:_EX("OR",_C(_T("dte"),"le",CONST(1)))})],
+ ["Advanced / conditional","Delta-managed short straddle",_S([_L("SELL","CALL","moneyness","ATM"),_L("SELL","PUT","moneyness","ATM")],{exit:_EX("OR",_C(_I("delta"),"gt",CONST(0.6)),_C(_I("delta"),"lt",CONST(-0.6)),_C(_T("dte"),"le",CONST(1)))})],
+ ["Advanced / conditional","Vega-harvest condor (IV-rank)",_S([_L("SELL","CALL","delta",D(0.25)),_L("SELL","PUT","delta",D(0.25)),_L("BUY","CALL","delta",D(0.12)),_L("BUY","PUT","delta",D(0.12))],{inds:[{name:"ivrank",kind:"rank",window:480,tf:"5m",src:"atm_iv"}],entry:_GR("AND",_C(IND("ivrank"),"gt",CONST(0.7))),exit:_EX("OR",_C(IND("ivrank"),"lt",CONST(0.3)),_C(_I("vega"),"lt",CONST(3)),_C(_T("dte"),"le",CONST(1)))})],
+ ["Advanced / conditional","Gamma-guard straddle",_S([_L("SELL","CALL","moneyness","ATM"),_L("SELL","PUT","moneyness","ATM")],{exit:_EX("OR",_C(_I("gamma"),"gt",CONST(0.004)),_C(_T("dte"),"le",CONST(1)))})],
+ ["Advanced / conditional","PCR-split strangle (per-leg)",_S([_L("SELL","CALL","delta",D(0.20),{cond:_GR("AND",_C(_G("pcr_oi"),"lt",CONST(0.95)))}),_L("SELL","PUT","delta",D(0.20),{cond:_GR("AND",_C(_G("pcr_oi"),"gt",CONST(1.05)))})],{exit:_EX("OR",_C(_T("dte"),"le",CONST(1)))})],
+ ["Advanced / conditional","Skew-split condor (per-leg)",_S([_L("SELL","CALL","delta",D(0.30),{cond:_GR("AND",_C(_G("skew_25"),"lt",CONST(0)))}),_L("BUY","CALL","delta",D(0.15),{cond:_GR("AND",_C(_G("skew_25"),"lt",CONST(0)))}),_L("SELL","PUT","delta",D(0.30),{cond:_GR("AND",_C(_G("skew_25"),"gt",CONST(0)))}),_L("BUY","PUT","delta",D(0.15),{cond:_GR("AND",_C(_G("skew_25"),"gt",CONST(0)))})])],
+ ["Advanced / conditional","Term-structure double calendar",_S([_L("SELL","CALL","moneyness","ATM",{expiry:"this_week"}),_L("BUY","CALL","moneyness","ATM",{expiry:"next_week"}),_L("SELL","PUT","moneyness","ATM",{expiry:"this_week"}),_L("BUY","PUT","moneyness","ATM",{expiry:"next_week"})],{entry:_GR("AND",_C(_G("term_slope"),"gt",CONST(0)))})],
+ ["Advanced / conditional","RSI range strangle (1h)",_S([_L("SELL","CALL","delta",D(0.20)),_L("SELL","PUT","delta",D(0.20))],{inds:[{name:"rsi",kind:"rsi",window:14,tf:"1h",src:"index"}],entry:_GR("AND",_C(IND("rsi"),"ge",CONST(40)),_C(IND("rsi"),"le",CONST(60))),exit:_EX("OR",_C(_T("dte"),"le",CONST(1)))})],
+ ["Advanced / conditional","Stoch 0DTE straddle (intraday)",_S([_L("SELL","CALL","moneyness","ATM"),_L("SELL","PUT","moneyness","ATM")],{session:{holding:"intraday",start:"00:05",squareoff:"07:55"},inds:[{name:"stoch",kind:"stochastic",window:14,tf:"15m",src:"index"}],entry:_GR("AND",_C(IND("stoch","stoch"),"ge",CONST(30)),_C(IND("stoch","stoch"),"le",CONST(70)))})],
+ ["Advanced / conditional","Skew risk-reversal + delta exit",_S([_L("SELL","PUT","delta",D(0.25)),_L("BUY","CALL","delta",D(0.25))],{session:{direction:"long"},entry:_GR("AND",_C(_G("skew_25"),"gt",CONST(0.03))),exit:_EX("OR",_C(_I("delta"),"gt",CONST(0.6)),_C(_T("dte"),"le",CONST(1)))})],
+ ["Advanced / conditional","Vol-rich iron butterfly (IV-rank)",_S([_L("SELL","CALL","moneyness","ATM"),_L("SELL","PUT","moneyness","ATM"),_L("BUY","CALL","moneyness","OTM+2"),_L("BUY","PUT","moneyness","OTM+2")],{inds:[{name:"ivrank",kind:"rank",window:480,tf:"5m",src:"atm_iv"}],entry:_GR("AND",_C(IND("ivrank"),"gt",CONST(0.8))),exit:_EX("OR",_C(IND("ivrank"),"lt",CONST(0.4)),_C(_T("dte"),"le",CONST(1)))})],
+ ["Advanced / conditional","Two-regime strangle (nested)",_S([_L("SELL","CALL","delta",D(0.15)),_L("SELL","PUT","delta",D(0.15))],{entry:_GR("OR",_GR("AND",_C(_G("atm_iv"),"gt",CONST(0.7)),_C(_G("pcr_oi"),"lt",CONST(1.3))),_C(_G("atm_iv"),"gt",CONST(0.9))),exit:_EX("OR",_C(_T("dte"),"le",CONST(1)))})],
+ ["Advanced / conditional","Defensive straddle (multi-greek exit)",_S([_L("SELL","CALL","moneyness","ATM"),_L("SELL","PUT","moneyness","ATM")],{exit:_EX("OR",_C(_I("gamma"),"gt",CONST(0.005)),_C(_I("delta"),"gt",CONST(0.7)),_C(_I("delta"),"lt",CONST(-0.7)),_C(_T("dte"),"le",CONST(1)))})],
+ ["Advanced / conditional","IV-gated bear call ladder",_S([_L("SELL","CALL","delta",D(0.40)),_L("BUY","CALL","delta",D(0.25)),_L("BUY","CALL","delta",D(0.15))],{inds:[{name:"ivrank",kind:"rank",window:480,tf:"5m",src:"atm_iv"}],entry:_GR("AND",_C(IND("ivrank"),"gt",CONST(0.6)))})],
+
+ ["Advanced multi-factor","Vol-surface dislocation condor",_S([_L("SELL","CALL","delta",D(0.30)),_L("SELL","PUT","delta",D(0.30)),_L("BUY","CALL","delta",D(0.15)),_L("BUY","PUT","delta",D(0.15))],{inds:[{name:"ivrank",kind:"rank",window:480,tf:"5m",src:"atm_iv"},{name:"skewz",kind:"zscore",window:480,tf:"5m",src:"skew_25"}],entry:_GR("AND",_C(IND("ivrank"),"gt",CONST(0.8)),_C(IND("skewz"),"gt",CONST(1.5))),exit:_EX("OR",_C(IND("ivrank"),"lt",CONST(0.4)),_C(_I("vega"),"lt",CONST(3)),_C(_T("dte"),"le",CONST(1))),risk:{loss_limit:8000,max_trades:3}})],
+ ["Advanced multi-factor","Gamma-regime pin straddle",_S([_L("SELL","CALL","moneyness","ATM"),_L("SELL","PUT","moneyness","ATM")],{inds:[{name:"gexma",kind:"sma",window:96,tf:"5m",src:"gex"},{name:"ivrank",kind:"rank",window:480,tf:"5m",src:"atm_iv"}],entry:_GR("AND",_C(_G("gex"),"gt",IND("gexma")),_C(IND("ivrank"),"gt",CONST(0.6))),exit:_EX("OR",_C(_I("delta"),"gt",CONST(0.5)),_C(_I("delta"),"lt",CONST(-0.5)),_C(_T("dte"),"le",CONST(1)))})],
+ ["Advanced multi-factor","Skew-tilted risk reversal (per-leg)",_S([_L("SELL","PUT","delta",D(0.25),{cond:_GR("AND",_C(IND("skewz"),"gt",CONST(1.0)))}),_L("BUY","CALL","delta",D(0.25),{cond:_GR("AND",_C(IND("skewz"),"gt",CONST(1.0)))})],{session:{direction:"long"},inds:[{name:"skewz",kind:"zscore",window:480,tf:"5m",src:"skew_25"}],exit:_EX("OR",_C(_I("delta"),"gt",CONST(0.6)),_C(_T("dte"),"le",CONST(1)))})],
+ ["Advanced multi-factor","Term-structure calendar harvest",_S([_L("SELL","CALL","moneyness","ATM",{expiry:"this_week"}),_L("BUY","CALL","moneyness","ATM",{expiry:"next_week"}),_L("SELL","PUT","moneyness","ATM",{expiry:"this_week"}),_L("BUY","PUT","moneyness","ATM",{expiry:"next_week"})],{inds:[{name:"ivrank",kind:"rank",window:480,tf:"5m",src:"atm_iv"}],entry:_GR("AND",_C(_G("term_slope"),"gt",CONST(0)),_C(IND("ivrank"),"gt",CONST(0.6))),exit:_EX("OR",_C(_G("term_slope"),"lt",CONST(0)),_C(_T("dte"),"le",CONST(1)))})],
+ ["Advanced multi-factor","Crash-hedged short strangle (tail)",_S([_L("SELL","CALL","delta",D(0.20)),_L("SELL","PUT","delta",D(0.20)),_L("BUY","PUT","delta",D(0.05))],{inds:[{name:"ivrank",kind:"rank",window:480,tf:"5m",src:"atm_iv"}],entry:_GR("AND",_C(IND("ivrank"),"gt",CONST(0.7))),exit:_EX("OR",_C(IND("ivrank"),"lt",CONST(0.4)),_C(_T("dte"),"le",CONST(1)))})],
+ ["Advanced multi-factor","Dispersion strangle (IV rich, PCR balanced)",_S([_L("SELL","CALL","delta",D(0.15)),_L("SELL","PUT","delta",D(0.15))],{inds:[{name:"ivrank",kind:"rank",window:480,tf:"5m",src:"atm_iv"}],entry:_GR("AND",_C(IND("ivrank"),"gt",CONST(0.7)),_C(_G("pcr_oi"),"ge",CONST(0.85)),_C(_G("pcr_oi"),"le",CONST(1.15))),exit:_EX("OR",_C(_T("dte"),"le",CONST(1)))})],
+ ["Advanced multi-factor","GEX-flip long straddle (cheap gamma)",_S([_L("BUY","CALL","moneyness","ATM"),_L("BUY","PUT","moneyness","ATM")],{inds:[{name:"ivrank",kind:"rank",window:480,tf:"5m",src:"atm_iv"}],entry:_GR("AND",_C(_G("gex"),"lt",CONST(0)),_C(IND("ivrank"),"lt",CONST(0.3))),exit:_EX("OR",_C(IND("ivrank"),"gt",CONST(0.7)),_C(_T("dte"),"le",CONST(1)))})],
+ ["Advanced multi-factor","RSI-momentum bull put + skew",_S([_L("SELL","PUT","delta",D(0.30)),_L("BUY","PUT","delta",D(0.15))],{session:{direction:"long"},inds:[{name:"rsi",kind:"rsi",window:14,tf:"1h",src:"index"}],entry:_GR("AND",_C(IND("rsi"),"gt",CONST(55)),_C(_G("skew_25"),"gt",CONST(0.02))),exit:_EX("OR",_C(_T("dte"),"le",CONST(1)))})],
+ ["Advanced multi-factor","Vol-of-vol diagonal (IV-rank + term)",_S([_L("SELL","CALL","moneyness","OTM+1",{expiry:"this_week"}),_L("BUY","CALL","moneyness","ATM",{expiry:"next_week"})],{inds:[{name:"ivrank",kind:"rank",window:480,tf:"5m",src:"atm_iv"}],entry:_GR("AND",_C(IND("ivrank"),"gt",CONST(0.6)),_C(_G("term_slope"),"gt",CONST(0))),exit:_EX("OR",_C(_T("dte"),"le",CONST(1)))})],
+ ["Advanced multi-factor","Stoch reversion strangle (multi-TF)",_S([_L("SELL","CALL","delta",D(0.20)),_L("SELL","PUT","delta",D(0.20))],{inds:[{name:"stoch",kind:"stochastic",window:14,tf:"15m",src:"index"},{name:"ivrank",kind:"rank",window:480,tf:"5m",src:"atm_iv"}],entry:_GR("AND",_C(IND("stoch","stoch"),"ge",CONST(30)),_C(IND("stoch","stoch"),"le",CONST(70)),_C(IND("ivrank"),"gt",CONST(0.6))),exit:_EX("OR",_C(_I("delta"),"gt",CONST(0.5)),_C(_I("delta"),"lt",CONST(-0.5)),_C(_T("dte"),"le",CONST(1)))})],
+ ["Advanced multi-factor","Friday weekend vol sell",_S([_L("SELL","CALL","moneyness","ATM"),_L("SELL","PUT","moneyness","ATM")],{session:{days:["FRI"]},inds:[{name:"ivrank",kind:"rank",window:480,tf:"5m",src:"atm_iv"}],entry:_GR("AND",_C(IND("ivrank"),"gt",CONST(0.5))),exit:_EX("OR",_C(_I("gamma"),"gt",CONST(0.005)),_C(_T("dte"),"le",CONST(1)))})],
+ ["Advanced multi-factor","Adaptive condor — kitchen sink",_S([_L("SELL","CALL","delta",D(0.30),{cond:_GR("AND",_C(IND("skewz"),"le",CONST(1.0)))}),_L("BUY","CALL","delta",D(0.15),{cond:_GR("AND",_C(IND("skewz"),"le",CONST(1.0)))}),_L("SELL","PUT","delta",D(0.30)),_L("BUY","PUT","delta",D(0.15))],{inds:[{name:"ivrank",kind:"rank",window:480,tf:"5m",src:"atm_iv"},{name:"skewz",kind:"zscore",window:480,tf:"5m",src:"skew_25"}],entry:_GR("AND",_C(IND("ivrank"),"gt",CONST(0.7))),exit:_EX("OR",_C(_I("vega"),"lt",CONST(3)),_C(_I("delta"),"gt",CONST(0.6)),_C(_I("delta"),"lt",CONST(-0.6)),_C(_T("dte"),"le",CONST(1))),risk:{loss_limit:8000,max_trades:3}})],
+ ["Advanced multi-factor","Negative-gamma breakout strangle (long)",_S([_L("BUY","CALL","delta",D(0.25)),_L("BUY","PUT","delta",D(0.25))],{entry:_GR("AND",_C(_G("gex"),"lt",CONST(0)),_C(_G("atm_iv"),"lt",CONST(0.6))),exit:_EX("OR",_C(_G("gex"),"gt",CONST(0)),_C(_T("dte"),"le",CONST(1)))})],
+ ["Advanced multi-factor","Total-gamma pin fade straddle",_S([_L("SELL","CALL","moneyness","ATM"),_L("SELL","PUT","moneyness","ATM")],{inds:[{name:"tgma",kind:"sma",window:96,tf:"5m",src:"total_gamma"},{name:"ivrank",kind:"rank",window:480,tf:"5m",src:"atm_iv"}],entry:_GR("AND",_C(_G("total_gamma"),"gt",IND("tgma")),_C(IND("ivrank"),"gt",CONST(0.5))),exit:_EX("OR",_C(_I("delta"),"gt",CONST(0.5)),_C(_I("delta"),"lt",CONST(-0.5)),_C(_T("dte"),"le",CONST(1)))})],
+];
+// ---- generated combination families (systematic sweeps) -------------------
+(function(){
+ const add=(g,n,s)=>PRESETS.push([g,n,s]);
+ const pc=d=>Math.round(d*100);
+ [0.10,0.15,0.20,0.25,0.30,0.35].forEach(d=>add("Strangles (Δ sweep)","Short strangle "+pc(d)+"Δ",_S([_L("SELL","CALL","delta",D(d)),_L("SELL","PUT","delta",D(d))],{exit:_dteExit(1)})));
+ [0.15,0.25,0.35].forEach(d=>add("Strangles (Δ sweep)","Long strangle "+pc(d)+"Δ",_S([_L("BUY","CALL","delta",D(d)),_L("BUY","PUT","delta",D(d))])));
+ [[0.20,0.10],[0.25,0.12],[0.30,0.15],[0.35,0.18],[0.40,0.20]].forEach(([s,l])=>add("Iron condors (Δ sweep)","Iron condor "+pc(s)+"/"+pc(l)+"Δ",_S([_L("SELL","CALL","delta",D(s)),_L("SELL","PUT","delta",D(s)),_L("BUY","CALL","delta",D(l)),_L("BUY","PUT","delta",D(l))])));
+ [[0.30,0.15],[0.25,0.12],[0.40,0.20]].forEach(([s,l])=>{add("Verticals (sweep)","Bull put "+pc(s)+"/"+pc(l)+"Δ",_S([_L("SELL","PUT","delta",D(s)),_L("BUY","PUT","delta",D(l))],{session:{direction:"long"}}));add("Verticals (sweep)","Bear call "+pc(s)+"/"+pc(l)+"Δ",_S([_L("SELL","CALL","delta",D(s)),_L("BUY","CALL","delta",D(l))],{session:{direction:"short"}}));});
+ [[0.50,0.25],[0.50,0.30]].forEach(([a,b])=>{add("Verticals (sweep)","Bull call debit "+pc(a)+"/"+pc(b)+"Δ",_S([_L("BUY","CALL","delta",D(a)),_L("SELL","CALL","delta",D(b))],{session:{direction:"long"}}));add("Verticals (sweep)","Bear put debit "+pc(a)+"/"+pc(b)+"Δ",_S([_L("BUY","PUT","delta",D(a)),_L("SELL","PUT","delta",D(b))],{session:{direction:"short"}}));});
+ [["this_week","next_week"],["this_week","this_month"],["this_month","next_month"]].forEach(([nf,ff])=>{add("Calendars (sweep)","Call calendar "+nf+"/"+ff,_S([_L("SELL","CALL","moneyness","ATM",{expiry:nf}),_L("BUY","CALL","moneyness","ATM",{expiry:ff})]));add("Calendars (sweep)","Put calendar "+nf+"/"+ff,_S([_L("SELL","PUT","moneyness","ATM",{expiry:nf}),_L("BUY","PUT","moneyness","ATM",{expiry:ff})]));});
+ [1,2,3].forEach(w=>add("Butterflies (sweep)","Iron butterfly wing OTM+"+w,_S([_L("SELL","CALL","moneyness","ATM"),_L("SELL","PUT","moneyness","ATM"),_L("BUY","CALL","moneyness","OTM+"+w),_L("BUY","PUT","moneyness","OTM+"+w)])));
+ [2,3].forEach(r=>{add("Ratios (sweep)","Call ratio backspread 1x"+r,_S([_L("SELL","CALL","moneyness","ATM"),_L("BUY","CALL","moneyness","OTM+1",{lots:r})]));add("Ratios (sweep)","Put ratio backspread 1x"+r,_S([_L("SELL","PUT","moneyness","ATM"),_L("BUY","PUT","moneyness","OTM+1",{lots:r})]));add("Ratios (sweep)","Call front ratio 1x"+r,_S([_L("BUY","CALL","moneyness","ATM"),_L("SELL","CALL","moneyness","OTM+2",{lots:r})]));});
+ [0.15,0.20,0.25,0.30].forEach(d=>{add("Single-leg (Δ sweep)","Cash-secured put "+pc(d)+"Δ",_S([_L("SELL","PUT","delta",D(d))],{session:{direction:"long"}}));add("Single-leg (Δ sweep)","Covered call "+pc(d)+"Δ",_S([_L("SELL","CALL","delta",D(d))],{session:{direction:"short"}}));});
+ [0.20,0.25,0.30].forEach(d=>add("Single-leg (Δ sweep)","Risk reversal "+pc(d)+"Δ",_S([_L("SELL","PUT","delta",D(d)),_L("BUY","CALL","delta",D(d))],{session:{direction:"long"}})));
+ [0.6,0.7,0.8].forEach(t=>add("IV-gated (sweep)","IV-rank>"+t+" short strangle 20Δ",_S([_L("SELL","CALL","delta",D(0.20)),_L("SELL","PUT","delta",D(0.20))],{inds:[{name:"ivrank",kind:"rank",window:480,tf:"5m",src:"atm_iv"}],entry:_GR("AND",_C(IND("ivrank"),"gt",CONST(t))),exit:_EX("OR",_C(IND("ivrank"),"lt",CONST(Math.round((t-0.3)*100)/100)),_C(_T("dte"),"le",CONST(1)))})));
+ ["this_week","next_week","this_month"].forEach(e=>add("Tenor (sweep)","Short straddle "+e,_S([_L("SELL","CALL","moneyness","ATM",{expiry:e}),_L("SELL","PUT","moneyness","ATM",{expiry:e})],{exit:_dteExit(1)})));
+})();
+function fillPresets(){const g={};PRESETS.forEach(([grp])=>g[grp]=1);
+ $("#preset").innerHTML='<option value="">Strategy library…</option>'+Object.keys(g).map(grp=>'<optgroup label="'+grp+'">'+PRESETS.filter(p=>p[0]===grp).map((p,i)=>'<option value="'+PRESETS.indexOf(p)+'">'+p[1]+'</option>').join("")+'</optgroup>').join("");}
+$("#preset").onchange=e=>{const i=e.target.value;if(i==="")return;const p=PRESETS[+i];loadSpec({...JSON.parse(JSON.stringify(p[2])),name:p[1]});e.target.value="";};
 
 let charts=[];
 const fmt=(n,d=2)=>Number(n).toLocaleString(undefined,{maximumFractionDigits:d});
 const money=n=>(n<0?"-$":"$")+Math.abs(Number(n)).toLocaleString(undefined,{maximumFractionDigits:2});
 const pct=n=>(Number(n)*100).toFixed(2)+"%";
-const fmtTime=ms=>{const x=new Date(ms),p=v=>String(v).padStart(2,"0");return `${p(x.getUTCMonth()+1)}-${p(x.getUTCDate())} ${p(x.getUTCHours())}:${p(x.getUTCMinutes())}`;};
+const fmtTime=ms=>{const x=new Date(ms+19800000),p=v=>String(v).padStart(2,"0");return `${p(x.getUTCMonth()+1)}-${p(x.getUTCDate())} ${p(x.getUTCHours())}:${p(x.getUTCMinutes())}`;};
 function line(id,labels,sets){return new Chart($(id),{type:"line",data:{labels,datasets:sets},options:{
  responsive:true,maintainAspectRatio:false,
  plugins:{legend:{display:sets.length>1,labels:{color:"#9a9a9e",boxWidth:10,font:{size:11}}},tooltip:{mode:"index",intersect:false}},
@@ -231,15 +389,23 @@ function line(id,labels,sets){return new Chart($(id),{type:"line",data:{labels,d
 function statRow(k,v){return `<div><span class="dk">${k}</span><span>${v}</span></div>`;}
 function nearest(arr,v){if(!arr.length)return null;if(v<=arr[0])return 0;if(v>=arr[arr.length-1])return arr.length-1;let lo=0,hi=arr.length-1;while(lo<=hi){const m=(lo+hi)>>1;if(arr[m]===v)return m;if(arr[m]<v)lo=m+1;else hi=m-1;}return (v-arr[hi])<(arr[lo]-v)?hi:lo;}
 let lastTrades=[],sortK="exit_ts",sortD=1,filt="",wl="all";
-const TCOLS=[["name","instrument"],["qty","qty"],["entry","entry"],["exit","exit"],["pnl","pnl"],["fees","fees"],["held","held (min)"]];
+const TCOLS=[
+ {k:"entry_ts",l:"entry (IST)",f:fmtTime},{k:"exit_ts",l:"exit (IST)",f:fmtTime},
+ {k:"name",l:"instrument"},{k:"qty",l:"qty"},
+ {k:"entry",l:"entry px",f:v=>fmt(v,4)},
+ {k:"exit",l:"exit px",f:v=>v===0?"0 (exp)":fmt(v,4)},
+ {k:"last_px",l:"last px",f:v=>fmt(v,4)},
+ {k:"spot",l:"spot@entry",f:v=>fmt(v,0)},
+ {k:"d",l:"Δ",f:v=>fmt(v,3)},{k:"g",l:"Γ",f:v=>fmt(v,5)},{k:"v",l:"V",f:v=>fmt(v,2)},{k:"th",l:"Θ",f:v=>fmt(v,2)},
+ {k:"pnl",l:"pnl",f:money,c:t=>t.pnl>=0?"pos":"neg"},{k:"fees",l:"fees",f:v=>fmt(v,6)},{k:"held",l:"held (m)"}];
 function renderTrades(){
  const tb=$("#trbox");if(!tb)return;
  let rows=lastTrades.filter(t=>(!filt||t.name.toLowerCase().includes(filt.toLowerCase()))&&(wl==="all"||(wl==="wins"?t.pnl>0:t.pnl<=0)));
  rows.sort((a,b)=>{const x=a[sortK],y=b[sortK];return (x<y?-1:x>y?1:0)*sortD;});
  const arr=k=>k===sortK?(sortD>0?" ▲":" ▼"):"";
- tb.innerHTML='<div class="tctl"><input id="tflt" placeholder="filter instrument…" value="'+filt+'" style="flex:1;min-width:140px"/><div class="seg" id="wlseg"><button data-wl="all" class="'+(wl==="all"?"on":"")+'">all</button><button data-wl="wins" class="'+(wl==="wins"?"on":"")+'">wins</button><button data-wl="losses" class="'+(wl==="losses"?"on":"")+'">losses</button></div><span class="meta-sub">'+rows.length+' shown</span></div>'+
-  '<div class="tbox"><table class="tr"><thead><tr>'+TCOLS.map(c=>`<th data-sk="${c[0]}">${c[1]}${arr(c[0])}</th>`).join("")+'</tr></thead><tbody>'+
-  rows.map(t=>`<tr class="${t.pnl>0?"win":t.pnl<0?"loss":""}"><td>${t.name}</td><td>${t.qty}</td><td>${fmt(t.entry,4)}</td><td>${fmt(t.exit,4)}</td><td class="${t.pnl>=0?"pos":"neg"}">${money(t.pnl)}</td><td>${fmt(t.fees,6)}</td><td>${t.held}</td></tr>`).join("")+'</tbody></table></div>';
+ tb.innerHTML='<div class="tctl"><input id="tflt" placeholder="filter instrument…" value="'+filt+'" style="flex:1;min-width:140px"/><div class="seg" id="wlseg"><button data-wl="all" class="'+(wl==="all"?"on":"")+'">all</button><button data-wl="wins" class="'+(wl==="wins"?"on":"")+'">wins</button><button data-wl="losses" class="'+(wl==="losses"?"on":"")+'">losses</button></div><span class="meta-sub">'+rows.length+' shown · last px = last non-zero mark before exit</span></div>'+
+  '<div class="tbox"><table class="tr"><thead><tr>'+TCOLS.map(c=>`<th data-sk="${c.k}">${c.l}${arr(c.k)}</th>`).join("")+'</tr></thead><tbody>'+
+  rows.map(t=>'<tr class="'+(t.pnl>0?"win":t.pnl<0?"loss":"")+'">'+TCOLS.map(c=>{const v=t[c.k];const cell=v===undefined||v===null?"–":(c.f?c.f(v):v);return `<td class="${c.c?c.c(t):""}">${cell}</td>`;}).join("")+'</tr>').join("")+'</tbody></table></div>';
  $("#tflt").oninput=e=>{filt=e.target.value;renderTrades();};
  tb.querySelectorAll("#wlseg button").forEach(b=>b.onclick=()=>{wl=b.dataset.wl;renderTrades();});
  tb.querySelectorAll("th[data-sk]").forEach(h=>h.onclick=()=>{const k=h.dataset.sk;if(k===sortK)sortD=-sortD;else{sortK=k;sortD=1;}renderTrades();});
@@ -263,9 +429,10 @@ async function run(){
    '<div class="dgrp">Returns</div><div class="det">'+statRow("avg profit",money(o.avg_profit))+statRow("avg loss",money(o.avg_loss))+statRow("expectancy",money(rt.expectancy))+statRow("risk / reward",rt.risk_reward.toFixed(2))+statRow("best day",money(w.max_day))+statRow("worst day",money(l.max_day))+'</div>'+
    '<div class="dgrp">Risk / quality</div><div class="det">'+statRow("sortino",rt.sortino.toFixed(2))+statRow("calmar",rt.calmar.toFixed(2))+statRow("win streak",w.max_streak+" ("+money(w.max_streak_pnl)+")")+statRow("loss streak",l.max_streak+" ("+money(l.max_streak_pnl)+")")+'</div>'+
    '<div class="dgrp">Costs</div><div class="det">'+statRow("fee / trade",fmt(c.fee_per_trade,6))+statRow("total fees",money(c.total_fees))+'</div>'+
-   '<div class="dgrp">Equity (USD)</div><div style="height:220px"><canvas id="eq"></canvas></div>'+
-   '<div class="dgrp">Price with entry / exit signals</div><div style="height:220px"><canvas id="px"></canvas></div>'+
-   '<div class="dgrp">Drawdown (%)</div><div style="height:200px"><canvas id="ddc"></canvas></div>'+
+   (d.greeks_net?'<div class="dgrp">Net greeks · combined (avg / peak)</div><div class="det">'+statRow("delta",d.greeks_net.delta[0]+" / "+d.greeks_net.delta[1])+statRow("gamma",d.greeks_net.gamma[0]+" / "+d.greeks_net.gamma[1])+statRow("vega",d.greeks_net.vega[0]+" / "+d.greeks_net.vega[1])+statRow("theta",d.greeks_net.theta[0]+" / "+d.greeks_net.theta[1])+'</div>':'')+
+   '<div class="dgrp">Equity (USD)</div><div style="height:300px;width:100%"><canvas id="eq"></canvas></div>'+
+   '<div class="dgrp">Price with entry / exit signals</div><div style="height:300px;width:100%"><canvas id="px"></canvas></div>'+
+   '<div class="dgrp">Drawdown (%)</div><div style="height:300px;width:100%"><canvas id="ddc"></canvas></div>'+
    '<div id="trbox" style="display:none"></div>';
   const eqTs=d.equity.map(p=>p[0]),eqVal=d.equity.map(p=>p[1]),elab=eqTs.map(fmtTime);
   const pxTs=d.price.map(p=>p[0]),pxVal=d.price.map(p=>p[1]),plab=pxTs.map(fmtTime);
@@ -282,11 +449,37 @@ async function run(){
  finally{btn.disabled=false;btn.textContent="Run backtest";}
 }
 async function loadMeta(){try{const m=await(await fetch("/meta")).json();if(m.ok)$("#meta").innerHTML=`<span class="dot"></span>${m.file} · ${m.bars.toLocaleString()} bars · ${m.instruments} instruments · ${m.start} → ${m.end} · ${m.margin}`;}catch(e){}}
+
+// ---- sweep / leaderboard --------------------------------------------------
+let sweepRows=[],swK="sharpe",swD=-1;
+const SWCOLS=[["name","strategy",v=>v],["trades","trades",v=>v==null?"–":v],["total_pnl","pnl",v=>v==null?"–":money(v)],["sharpe","sharpe",v=>v==null?"–":(+v).toFixed(2)],["sortino","sortino",v=>v==null?"–":(+v).toFixed(2)],["calmar","calmar",v=>v==null?"–":(+v).toFixed(2)],["max_dd","max dd",v=>v==null?"–":pct(v)],["win_rate","win%",v=>v==null?"–":(v*100).toFixed(0)+"%"],["profit_factor","pf",v=>v==null?"–":(+v).toFixed(2)],["fees","fees",v=>v==null?"–":fmt(v,4)]];
+function fillSweepGroups(){const gs=[...new Set(PRESETS.map(p=>p[0]))];$("#sweepgroup").innerHTML=gs.map(g=>`<option>${g}</option>`).join("");}
+function renderSweep(){
+ const o=$("#sweepout");if(!sweepRows.length){o.innerHTML="";return;}
+ const rows=sweepRows.slice().sort((a,b)=>{let x=a[swK],y=b[swK];if(x==null)x=-1e18;if(y==null)y=-1e18;return (x<y?-1:x>y?1:0)*swD;});
+ const arr=k=>k===swK?(swD>0?" ▲":" ▼"):"";
+ o.innerHTML='<div class="meta-sub" style="margin-bottom:6px">'+rows.length+' strategies · click a row to load it</div><div class="tbox"><table class="tr"><thead><tr>'+SWCOLS.map(c=>`<th data-sw="${c[0]}">${c[1]}${arr(c[0])}</th>`).join("")+'</tr></thead><tbody>'+
+  rows.map(r=>r.error?`<tr><td>${r.name}</td><td colspan="9" class="err">${r.error}</td></tr>`:`<tr data-load="${encodeURIComponent(r.name)}" style="cursor:pointer">`+SWCOLS.map(c=>{const v=r[c[0]];const cls=c[0]==="total_pnl"?(r.total_pnl>=0?"pos":"neg"):(c[0]==="max_dd"?"neg":"");return `<td class="${cls}">${c[2](v)}</td>`;}).join("")+`</tr>`).join("")+'</tbody></table></div>';
+ o.querySelectorAll("th[data-sw]").forEach(h=>h.onclick=()=>{const k=h.dataset.sw;if(k===swK)swD=-swD;else{swK=k;swD=k==="name"?1:-1;}renderSweep();});
+ o.querySelectorAll("tr[data-load]").forEach(tr=>tr.onclick=()=>{const nm=decodeURIComponent(tr.dataset.load),p=PRESETS.find(x=>x[1]===nm);if(p)loadSpec(Object.assign(JSON.parse(JSON.stringify(p[2])),{name:p[1]}));});
+}
+async function sweep(){
+ const grp=$("#sweepgroup").value,btn=$("#sweepbtn"),o=$("#sweepout");
+ const items=PRESETS.filter(p=>p[0]===grp);if(!items.length)return;
+ btn.disabled=true;btn.textContent="Running…";o.innerHTML='<div class="hd"><span class="spin"></span>Running '+items.length+' strategies…</div>';
+ try{
+  const specs=items.map(p=>payloadOf(Object.assign(JSON.parse(JSON.stringify(p[2])),{name:p[1]})));
+  const d=await(await fetch("/sweep",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({specs,run:{cash:100000,margin:"linear"}})})).json();
+  sweepRows=d.rows||[];swK=$("#sweepmetric").value;swD=-1;renderSweep();
+ }catch(e){o.innerHTML='<div class="err">'+e+'</div>';}
+ finally{btn.disabled=false;btn.textContent="Run sweep";}
+}
+$("#sweepbtn").onclick=sweep;$("#sweepmetric").onchange=()=>{swK=$("#sweepmetric").value;swD=-1;renderSweep();};
 document.addEventListener("keydown",e=>{if((e.metaKey||e.ctrlKey)&&e.key==="Enter"){e.preventDefault();run();}});
 $("#run").onclick=run;$("#name").oninput=pre;
 $("#specbtn").onclick=()=>{const p=$("#specpanel");p.style.display=p.style.display==="none"?"block":"none";};
 (function(){const raw=localStorage.getItem("btcbt:_last");if(raw){try{const o=JSON.parse(raw);Object.keys(o).forEach(k=>S[k]=o[k]);if(!S.exit)S.exit={enabled:false,match:"OR",rows:[]};}catch(e){}}$("#name").value=S.name;})();
-refreshSaved();all();loadMeta();
+refreshSaved();fillPresets();fillSweepGroups();all();loadMeta();
 </script>
 </body>
 </html>
